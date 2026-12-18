@@ -1330,3 +1330,122 @@ describe("source file highlight quoting", () => {
     );
   });
 });
+
+describe("rendered Markdown selection commenting", () => {
+  it("opens comment popover from floating toolbar and attaches review comments and quotes to the composer", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+
+    const mdThread = {
+      environmentId,
+      threadId: ThreadId.make("md-preview-comment-thread"),
+    };
+    const contents = [
+      "---",
+      "title: Guide",
+      "---",
+      "",
+      "# Guide",
+      "",
+      "Use **Effect** and [Router](https://example.com)",
+      "to keep state predictable.",
+      "",
+      "- First note",
+      "- Second note",
+    ].join("\n");
+    state.file = {
+      relativePath: "docs/guide.md",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+
+    await using screen = await render(
+      <div style={{ height: 500, width: 800, display: "flex", flexDirection: "column" }}>
+        {filePreview("docs/guide.md", null, null, mdThread)}
+      </div>,
+    );
+
+    const paragraph = await vi.waitFor(() => {
+      const p = screen.container.querySelector(".chat-markdown p");
+      expect(p).not.toBeNull();
+      return p!;
+    });
+
+    const firstText = paragraph.firstChild as Text;
+    const lastText = paragraph.lastChild as Text;
+    document.getSelection()!.setBaseAndExtent(firstText, 4, lastText, lastText.length);
+
+    const commentButton = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        '[data-file-selection-toolbar] button[aria-label="Comment on selection"]',
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await userEvent.click(commentButton);
+
+    const popover = await vi.waitFor(() => {
+      const dialog = document.querySelector<HTMLElement>("[data-markdown-comment-popover]");
+      expect(dialog).not.toBeNull();
+      return dialog!;
+    });
+    expect(popover.textContent).toContain("docs/guide.md");
+    expect(popover.textContent).toContain("L7 to L8");
+
+    const textarea = popover.querySelector<HTMLTextAreaElement>("textarea")!;
+    await userEvent.type(textarea, "Clarify this section");
+    const submitButton = Array.from(popover.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === "Comment",
+    )!;
+    await userEvent.click(submitButton);
+
+    await vi.waitFor(() => {
+      const comments =
+        useComposerDraftStore.getState().getComposerDraft(mdThread)?.reviewComments ?? [];
+      expect(comments).toHaveLength(1);
+      expect(comments[0]).toMatchObject({
+        filePath: "docs/guide.md",
+        sectionId: "file:docs/guide.md",
+        sectionTitle: "File comment",
+        rangeLabel: "L7 to L8",
+        text: "Clarify this section",
+        fenceLanguage: "md",
+        diff: "Use **Effect** and [Router](https://example.com)\nto keep state predictable.",
+      });
+      expect(document.querySelector("[data-markdown-comment-popover]")).toBeNull();
+    });
+
+    const secondItem = screen.container.querySelectorAll(".chat-markdown li")[1]!;
+    const secondItemText = secondItem.firstChild as Text;
+    document
+      .getSelection()!
+      .setBaseAndExtent(secondItemText, 0, secondItemText, secondItemText.length);
+
+    const quoteButton = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        '[data-file-selection-toolbar] button[aria-label="Quote selection in composer"]',
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await userEvent.click(quoteButton);
+
+    await vi.waitFor(() => {
+      const comments =
+        useComposerDraftStore.getState().getComposerDraft(mdThread)?.reviewComments ?? [];
+      expect(comments).toHaveLength(2);
+      expect(comments[1]).toMatchObject({
+        filePath: "docs/guide.md",
+        sectionTitle: "File excerpt",
+        rangeLabel: "L11",
+        text: "",
+        diff: "- Second note",
+      });
+      expect(document.querySelector("[data-file-selection-toolbar]")).toBeNull();
+    });
+  });
+});

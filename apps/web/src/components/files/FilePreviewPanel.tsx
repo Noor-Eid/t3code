@@ -1394,8 +1394,10 @@ function EditableFileSurface({
 
 function RenderedMarkdownSurface({
   environmentId,
+  projectId,
   cwd,
   relativePath,
+  composerDraftTarget,
   contents,
   threadRef,
   workspaceMutationId,
@@ -1404,7 +1406,6 @@ function RenderedMarkdownSurface({
 }: Omit<
   EditableFileSurfaceProps,
   | "resolvedTheme"
-  | "composerDraftTarget"
   | "revealLine"
   | "revealRequestId"
   | "wordWrap"
@@ -1418,6 +1419,7 @@ function RenderedMarkdownSurface({
   const saveTarget = { environmentId, cwd, relativePath };
   useFileSaveSession(saveTarget, onPendingChange);
   const math = useClientSettings((settings) => settings.mathRenderingEnabled);
+  const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const onTaskListChange = readOnly
     ? undefined
     : ({ markerOffset, checked }: { readonly markerOffset: number; readonly checked: boolean }) => {
@@ -1436,6 +1438,12 @@ function RenderedMarkdownSurface({
       relativePath={relativePath}
       threadRef={threadRef}
       workspaceMutationId={workspaceMutationId}
+      commenting={{
+        environmentId,
+        projectId,
+        contents,
+        onAddReviewComment: (comment) => addReviewComment(composerDraftTarget, comment),
+      }}
       onTaskListChange={onTaskListChange}
     />
   );
@@ -2126,7 +2134,9 @@ function FilePreviewPanelContent({
               revealLine={revealLine}
               revealRequestId={revealRequestId}
               wordWrap={wordWrap}
+              projectId={projectId}
               onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
+              onAddReviewComment={(comment) => addReviewComment(composerDraftTarget, comment)}
             />
           ) : relativePath &&
             absolutePath &&
@@ -2191,8 +2201,10 @@ function FilePreviewPanelContent({
               <RenderedMarkdownSurface
                 key={relativePath}
                 environmentId={environmentId}
+                projectId={projectId}
                 cwd={cwd}
                 relativePath={relativePath}
+                composerDraftTarget={composerDraftTarget}
                 threadRef={threadRef}
                 contents={file.data.contents}
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
@@ -2407,7 +2419,9 @@ export function WorkspaceLargeTextPreview(props: {
   revealLine: number | null;
   revealRequestId: number;
   wordWrap: boolean;
+  projectId?: ProjectId | undefined;
   onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
+  onAddReviewComment?: ((comment: ReviewCommentContext) => void) | undefined;
 }) {
   const m = useMessages();
   const isLocalFile = useAtomValue(clientHostEnvironmentAtom(props.environmentId));
@@ -2471,7 +2485,10 @@ export function WorkspaceLargeTextPreview(props: {
       revealLine={props.revealLine}
       revealRequestId={props.revealRequestId}
       wordWrap={props.wordWrap}
+      environmentId={props.environmentId}
+      projectId={props.projectId}
       {...(props.onQuoteSelection ? { onQuoteSelection: props.onQuoteSelection } : {})}
+      {...(props.onAddReviewComment ? { onAddReviewComment: props.onAddReviewComment } : {})}
     />
   );
 }

@@ -1,9 +1,10 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { DEFAULT_TOKENIZE_MAX_LENGTH } from "@pierre/diffs";
 import type { FileOptions } from "@pierre/diffs/react";
 import { useGT } from "gt-react";
 import { lazy, Suspense, useImperativeHandle, type RefObject } from "react";
 
+import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { countLineBreaks, useFullFileMarkdown, useFullFileText } from "./fullFileText";
@@ -36,7 +37,10 @@ export default function LargeFilePreview(props: {
   readonly revealLine: number | null;
   readonly revealRequestId: number;
   readonly wordWrap: boolean;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly projectId?: ProjectId | undefined;
   readonly onQuoteSelection?: (selection: ReadOnlySourceQuoteSelection) => void;
+  readonly onAddReviewComment?: ((comment: ReviewCommentContext) => void) | undefined;
 }) {
   const plain = props.delimiter !== null || props.sizeBytes > FULL_TEXT_MAX_BYTES;
   return plain ? <PlainViewer {...props} /> : <FullTextPreview {...props} />;
@@ -89,6 +93,16 @@ function MarkdownText(
       relativePath={props.name}
       threadRef={props.threadRef}
       workspaceMutationId={props.workspaceMutationId}
+      commenting={
+        props.onAddReviewComment
+          ? {
+              environmentId: props.environmentId ?? props.threadRef.environmentId,
+              projectId: props.projectId,
+              contents: props.file.text,
+              onAddReviewComment: props.onAddReviewComment,
+            }
+          : undefined
+      }
     />
   );
 }

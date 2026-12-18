@@ -622,6 +622,10 @@
       "types": "./src/markdownFrontmatter.ts",
       "import": "./src/markdownFrontmatter.ts"
     },
+    "./markdownLineRange": {
+      "types": "./src/markdownLineRange.ts",
+      "import": "./src/markdownLineRange.ts"
+    },
     "./markdownTaskList": {
       "types": "./src/markdownTaskList.ts",
       "import": "./src/markdownTaskList.ts"

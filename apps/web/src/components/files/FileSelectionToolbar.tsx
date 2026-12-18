@@ -135,7 +135,7 @@ export function FileSelectionToolbar({
   readonly toolbarElementRef?: RefObject<HTMLDivElement | null>;
   readonly resolveSelection: () => ResolvedFileSelection | null;
   readonly onQuote: (range: FileLineSelectionRange) => void;
-  readonly onComment?: (range: FileLineSelectionRange) => void;
+  readonly onComment?: (range: FileLineSelectionRange, selection: ResolvedFileSelection) => void;
 }) {
   const [activeSelection, setActiveSelection] = useState<ActiveFileSelection | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
@@ -238,9 +238,9 @@ export function FileSelectionToolbar({
   };
 
   const handleComment = () => {
-    const range = resolveSelection()?.range;
+    const resolved = resolveSelection();
     dismiss();
-    if (range) onComment?.(range);
+    if (resolved) onComment?.(resolved.range, resolved);
   };
 
   return createPortal(

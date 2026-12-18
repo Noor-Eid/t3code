@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { classifyMarkdownImageSource } from "@t3tools/client-runtime/markdown-images";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import type { Nodes } from "hast";
@@ -14,6 +14,7 @@ import {
 } from "~/components/chat/markdownFragments";
 import { Spinner } from "~/components/ui/spinner";
 import { useClientSettings } from "~/hooks/useSettings";
+import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";
 import { serverEnvironment } from "~/state/server";
 import { type MarkdownExtensions, wordsHast } from "~/markdown/wordsHast";
 import {
@@ -22,7 +23,22 @@ import {
   resolveInlineCodeFileLinkMeta,
   resolveMarkdownFileLinkMeta,
 } from "~/markdown-links";
+import { nextFileCommentId } from "./fileCommentAnnotations";
 import { FileMarkdownPreview, fileMarkdownBaseDir } from "./FileMarkdownPreview";
+import {
+  type FileLineSelectionRange,
+  FileSelectionToolbar,
+  type ResolvedFileSelection,
+} from "./FileSelectionToolbar";
+import {
+  MarkdownPreviewCommentPopover,
+  type MarkdownPreviewCommentDraft,
+} from "./MarkdownPreviewCommentPopover";
+import {
+  type MarkdownPreviewRowInfo,
+  resolveRenderedMarkdownSelection,
+  type ResolvedMarkdownSelection,
+} from "./markdownPreviewSelection";
 import { RenderedMarkdownFind } from "./RenderedMarkdownFind";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import { createPositionMemory, previewPositionKey } from "./previewPosition";
@@ -438,6 +454,24 @@ function useSelectedRowIndices(container: HTMLElement | null) {
   return span ? Array.from({ length: span[1] - span[0] + 1 }, (_, i) => span[0] + i) : undefined;
 }
 
+export interface MarkdownPreviewCommenting {
+  readonly environmentId: EnvironmentId;
+  readonly projectId?: ProjectId | undefined;
+  readonly contents: string;
+  readonly onAddReviewComment: (comment: ReviewCommentContext) => void;
+}
+
+function mergeRowIndices(
+  selectedRows: readonly number[] | undefined,
+  draftRows: readonly number[] | undefined,
+): number[] | undefined {
+  if (!selectedRows && (!draftRows || draftRows.length === 0)) return undefined;
+  const merged = new Set<number>();
+  if (selectedRows) for (const index of selectedRows) merged.add(index);
+  if (draftRows) for (const index of draftRows) merged.add(index);
+  return merged.size > 0 ? Array.from(merged).toSorted((a, b) => a - b) : undefined;
+}
+
 /** Renders Markdown pieces in a virtualized list; task offsets are file offsets. */
 export function ChunkedMarkdown(props: {
   readonly chunks: readonly MarkdownChunk[];
@@ -451,26 +485,42 @@ export function ChunkedMarkdown(props: {
   readonly relativePath: string;
   readonly threadRef: ScopedThreadRef;
   readonly workspaceMutationId: string | null;
+  readonly commenting?: MarkdownPreviewCommenting | undefined;
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)
     | undefined;
 }) {
   const { chunks, onTaskListChange } = props;
   const items: ChunkItem[] = [];
+  const rowInfos: MarkdownPreviewRowInfo[] = [];
   let start = 0;
   let lines = 0;
   for (const [index, chunk] of chunks.entries()) {
     items.push({ kind: "chunk", index, start, chunk });
+    rowInfos.push({
+      kind: "chunk",
+      index,
+      text: chunk.text,
+      startLine: lines + 1,
+    });
     lines += chunk.lines;
     start += chunk.text.length + 1;
   }
   const footnotesSection = buildMarkdownFootnotesSection(props.definitions, props.footnotes);
   const footnotesItemIndex = footnotesSection !== null ? items.length : null;
-  if (footnotesSection !== null) {
+  if (footnotesSection !== null && props.footnotes) {
     items.push({ kind: "footnotes", index: items.length, section: footnotesSection });
+    rowInfos.push({
+      kind: "footnotes",
+      index: items.length - 1,
+      definitionsText: props.footnotes.definitions,
+      definitionSpans: props.footnotes.definitionSpans,
+    });
   }
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  const [commentDraft, setCommentDraft] = useState<MarkdownPreviewCommentDraft | null>(null);
+  const latestResolvedRef = useRef<ResolvedMarkdownSelection | null>(null);
   const selectedRows = useSelectedRowIndices(container);
   const listRef = useRef<LegendListRef | null>(null);
   const math = useClientSettings((settings) => settings.mathRenderingEnabled);
@@ -486,6 +536,15 @@ export function ChunkedMarkdown(props: {
     props.cwd,
     props.relativePath,
   );
+  const commentResetKey = `${positionKey}\0${props.relativePath}\0${props.commenting?.contents ?? ""}`;
+  if (commentDraft !== null && (!props.commenting || commentDraft.resetKey !== commentResetKey)) {
+    setCommentDraft(null);
+  }
+  const activeCommentDraft =
+    commentDraft !== null && props.commenting && commentDraft.resetKey === commentResetKey
+      ? commentDraft
+      : null;
+  const mountedRows = mergeRowIndices(selectedRows, activeCommentDraft?.rowIndices);
   const saved = savedPositions.get(positionKey);
   // The list applies its initial index once, so wait for the saved chunk to stream in.
   const awaitingSaved = props.loading && saved !== undefined && saved.index >= items.length;
@@ -631,6 +690,65 @@ export function ChunkedMarkdown(props: {
       : props.definitions
   }`;
 
+  const resolveSelection = (): ResolvedFileSelection | null => {
+    if (!container || !props.commenting) return null;
+    const selection = container.ownerDocument.defaultView?.getSelection() ?? null;
+    const resolved = resolveRenderedMarkdownSelection({
+      container,
+      selection,
+      contents: props.commenting.contents,
+      rows: rowInfos,
+    });
+    latestResolvedRef.current = resolved;
+    return resolved ? { range: resolved.range, placement: resolved.placement } : null;
+  };
+
+  const commitReviewComment = (id: string, range: FileLineSelectionRange, text: string) => {
+    if (!props.commenting) return;
+    props.commenting.onAddReviewComment(
+      buildFileReviewComment({
+        id,
+        filePath: props.relativePath,
+        startLine: range.startLine,
+        endLine: range.endLine,
+        text,
+        contents: props.commenting.contents,
+      }),
+    );
+  };
+
+  const handleQuoteSelection = (range: FileLineSelectionRange) => {
+    commitReviewComment(nextFileCommentId(), range, "");
+    container?.ownerDocument.defaultView?.getSelection()?.removeAllRanges();
+  };
+
+  const handleOpenComment = (range: FileLineSelectionRange, selection: ResolvedFileSelection) => {
+    if (!container || !props.commenting) return;
+    const doc = container.ownerDocument;
+    const resolved = latestResolvedRef.current;
+    let domRange: Range;
+    if (
+      resolved &&
+      resolved.range.startLine === range.startLine &&
+      resolved.range.endLine === range.endLine
+    ) {
+      domRange = resolved.domRange;
+    } else {
+      domRange = doc.createRange();
+      domRange.selectNodeContents(container);
+      domRange.collapse(true);
+    }
+    doc.defaultView?.getSelection()?.removeAllRanges();
+    setCommentDraft({
+      id: nextFileCommentId(),
+      range,
+      domRange,
+      rowIndices: resolved?.rowIndices ?? [],
+      placement: selection.placement,
+      resetKey: commentResetKey,
+    });
+  };
+
   const list = (
     <div
       ref={(node) => {
@@ -668,7 +786,7 @@ export function ChunkedMarkdown(props: {
           });
         }}
         extraData={extraData}
-        {...(selectedRows && { alwaysRender: { indices: selectedRows } })}
+        {...(mountedRows && { alwaysRender: { indices: mountedRows } })}
         keyExtractor={(item) => (item.kind === "footnotes" ? "footnotes" : String(item.index))}
         estimatedItemSize={(lines / Math.max(items.length, 1)) * ESTIMATED_LINE_PX}
         drawDistance={800}
@@ -746,6 +864,35 @@ export function ChunkedMarkdown(props: {
           );
         }}
       />
+      {props.commenting ? (
+        <FileSelectionToolbar
+          container={container}
+          disabled={activeCommentDraft !== null}
+          resetKey={commentResetKey}
+          resolveSelection={resolveSelection}
+          onQuote={handleQuoteSelection}
+          onComment={handleOpenComment}
+        />
+      ) : null}
+      {props.commenting && activeCommentDraft ? (
+        <MarkdownPreviewCommentPopover
+          container={container}
+          draft={activeCommentDraft}
+          environmentId={props.commenting.environmentId}
+          projectId={props.commenting.projectId}
+          relativePath={props.relativePath}
+          ownerKeyPrefix={`${positionKey}:${props.relativePath}`}
+          onCancel={() => setCommentDraft(null)}
+          onSubmit={(text) => {
+            commitReviewComment(activeCommentDraft.id, activeCommentDraft.range, text);
+            setCommentDraft(null);
+          }}
+          onQuote={(text) => {
+            commitReviewComment(activeCommentDraft.id, activeCommentDraft.range, text);
+            setCommentDraft(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 
