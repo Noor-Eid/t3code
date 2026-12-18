@@ -1,0 +1,57 @@
+name: Fork Linux AppImage Release
+
+on:
+  push:
+    tags:
+      - "v*-fork*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux AppImage prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cargo rustc libsecret-1-dev pkg-config imagemagick
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.14.0"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.26.0"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Linux AppImage (x64)
+        run: pnpm run dist:desktop:linux
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            TAG="v0.0.0-fork-${GITHUB_SHA::7}"
+          fi
+          ARTIFACTS=$(find release apps/desktop/release apps/desktop/dist -maxdepth 3 -type f \( -name "*.AppImage" -o -name "*.AppImage.blockmap" \) 2>/dev/null | sort -u)
+          echo "Found artifacts:"
+          echo "$ARTIFACTS"
+          if [ -z "$ARTIFACTS" ]; then
+            echo "No AppImage found!"
+            exit 1
+          fi
+          gh release create "$TAG" $ARTIFACTS \
+            --title "T3 Code Fork ($TAG) - Rendered Markdown Preview Comments" \
+            --notes "Linux x64 AppImage built from branch \`feat/markdown-preview-comments\` (${GITHUB_SHA::7})." \
+            --prerelease
